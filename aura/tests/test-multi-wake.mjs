@@ -48,6 +48,13 @@ config.set('wakeWord', 'aura, hey aura, nova, hey nova, jarvis, computer');
 
 const si = new SpeechInput();
 si.mode = 'wake';
+// Starting recognition must emit the lifecycle event without calling a missing method.
+let sttStarts = 0;
+const offStart = bus.on(EV.STT_START, () => { sttStarts++; });
+const recognizer = si._create();
+recognizer.start();
+chk('recognition onstart completes and emits STT_START', sttStarts === 1 && si.listening);
+offStart();
 
 let lastWake = null;
 bus.on(EV.WAKE_WORD, (payload) => {

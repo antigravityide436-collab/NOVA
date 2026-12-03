@@ -35,21 +35,19 @@ Opens `http://localhost:8000` automatically. That's it — Ollama is detected on
 | `8080` | Any bare number sets the port |
 
 For desktop actions, open AURA on the host using `http://localhost:8000` (or
-`127.0.0.1` and the configured port). Host action and local voice tokens are
-only issued to loopback clients; a paired phone uses its own device token.
+`127.0.0.1` and the configured port). Host action, database and local voice
+tokens are only issued to loopback clients; a paired phone uses its own device token.
 LAN mode still exposes other server endpoints, including the Ollama proxy, and
 phone traffic uses plain HTTP. Use it only on a trusted network; it is not a
 secure remote-access service. Pairings on this branch are lost on server restart.
 
 The optional Python wake service and browser listener use a separate per-launch
 local voice token. Both must come from the same revision of AURA. The browser
-ignores local wake events while wake-word listening is disabled. The service
-requires its separately installed `numpy`, `pyaudiowpatch`, and `openwakeword`
-dependencies and a working mic. `voice/wake_service.py` reads
-`wake_phrases.json` from its working directory and requires a `model` for each
-active openWakeWord phrase; the checked-in Nova phrase entries have no models,
-so the service currently exits with a configuration message until compatible
-models are provided. Browser wake-word detection is separate.
+ignores local wake events while wake-word listening is disabled. The hybrid
+service reads `wake_phrases.json` from the AURA directory and needs a working
+microphone plus `numpy` and an audio input package. OpenWakeWord models and
+`faster-whisper` are optional engine dependencies; custom phrases require a
+compatible transcription model. Browser wake-word detection is separate.
 
 ### Requirements
 
@@ -374,3 +372,9 @@ Stated plainly, all verified:
 5. ~~No true web search~~ — **now implemented.** `pip install ddgs trafilatura`
    and AURA searches, reads the pages, and reasons over them locally.
 6. **The native desktop companion is not built** — app scanning, file system, terminal, and input automation are architecture-only, marked `TODO(windows)`.
+
+**Credential storage caveat:** The database vault uses Windows DPAPI when it
+works, but on non-Windows systems and if DPAPI fails it falls back to reversible
+XOR obfuscation, not secure encryption. Do not rely on that fallback to protect
+API keys from local users. Database access tokens also do not secure other LAN
+endpoints; use LAN mode only on a trusted network.

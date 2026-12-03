@@ -6,11 +6,16 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import threading
 import types
 import unittest
 from unittest.mock import patch
 
+# Never initialise or seed the user's actual database during a test.
+TEST_DATA = tempfile.TemporaryDirectory(prefix='aura-host-security-')
+os.environ['AURA_DATA_DIR'] = TEST_DATA.name
+os.environ['AURA_DB_PATH'] = os.path.join(TEST_DATA.name, 'test.db')
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import bridge
 import serve
@@ -34,6 +39,7 @@ class HostVoiceSecurity(unittest.TestCase):
         serve.ALLOW_ACTIONS, serve.bridge = cls.old_actions, cls.old_bridge
 
     def setUp(self):
+        self.server._last_wake_ts = 0.0
         while not serve._VOICE_EVENT_QUEUE.empty():
             serve._VOICE_EVENT_QUEUE.get_nowait()
 
@@ -65,7 +71,7 @@ class HostVoiceSecurity(unittest.TestCase):
         serve.devices.reset()
 
     def test_rebinding_host_cannot_get_tokens(self):
-        for path in ('/api/token', '/api/voice/token'):
+        for path in ('/api/token', '/api/voice/token', '/api/db/token'):
             self.assertEqual(self.request('GET', path, headers={'Host': 'attacker.example'})[0], 403)
 
     def test_voice_token_contract_and_validation(self):
@@ -110,6 +116,25 @@ class HostVoiceSecurity(unittest.TestCase):
         finally:
             serve.ALLOW_ACTIONS = old_actions
 
+    def test_database_requires_local_token_for_read_write_and_delete(self):
+        self.assertEqual(self.request('GET', '/api/db/vault/reveal')[0], 401)
+        self.assertEqual(self.request('POST', '/api/db/vault', {'provider': 'openai', 'key': 'fake'})[0], 401)
+        self.assertEqual(self.request('DELETE', '/api/db/memory/conversation')[0], 401)
+        old_actions = serve.ALLOW_ACTIONS
+        try:
+            serve.ALLOW_ACTIONS = False
+            code, obj = self.request('GET', '/api/db/token')
+            self.assertEqual(code, 200)
+            headers = {'X-AURA-Data-Token': obj['token']}
+            self.assertEqual(self.request('POST', '/api/db/vault', {'provider': 'openai', 'key': 'fake'}, headers)[0], 200)
+            code, obj = self.request('GET', '/api/db/vault/reveal', headers=headers)
+            self.assertEqual(code, 200)
+            self.assertEqual(obj['keys']['openai'], 'fake')
+            self.assertEqual(self.request('DELETE', '/api/db/vault?provider=openai', headers=headers)[0], 200)
+            self.assertEqual(self.request('GET', '/api/health')[0], 200)
+        finally:
+            serve.ALLOW_ACTIONS = old_actions
+
     def test_voice_queue_is_bounded(self):
         headers = {'X-AURA-Voice-Token': serve.VOICE_TOKEN}
         for _ in range(serve._VOICE_EVENT_QUEUE.maxsize):
@@ -138,6 +163,8 @@ class HostVoiceSecurity(unittest.TestCase):
             self.skipTest('No non-loopback interface available')
         self.assertEqual(self.request('GET', '/api/token', address=local_ip)[0], 403)
         self.assertEqual(self.request('GET', '/api/voice/token', address=local_ip)[0], 403)
+        self.assertEqual(self.request('GET', '/api/db/token', address=local_ip)[0], 403)
+        self.assertEqual(self.request('GET', '/api/db/vault/reveal', headers={'X-AURA-Data-Token': serve.DATA_TOKEN}, address=local_ip)[0], 401)
         self.assertEqual(self.request('POST', '/api/action', {'action': 'get_policy'},
                                       {'X-AURA-Token': serve.TOKEN}, local_ip)[0], 401)
         self.assertEqual(self.request('POST', '/api/voice/wake', {},

@@ -8,27 +8,31 @@
       "version": "1.0.0-unreleased",
       "codename": "Stabilization and branch safety review",
       "date": "2026-11-24",
-      "headline": "Unreleased work on the current branch; no changes have been deployed to main",
+      "headline": "Integration and stabilization of the leading branch",
       "changes": [
         {
           "kind": "safety",
-          "text": "Host desktop-control tokens and actions are restricted to loopback clients; companion pairing continues to use device tokens. LAN mode still exposes other endpoints and must be used only on a trusted network."
-        },
-        {
-          "kind": "safety",
-          "text": "The Python wake service and browser listener use a separate local per-launch token. The browser ignores wake events when wake listening is disabled, and the server bounds the event queue."
+          "text": "Host controls, wake events and database/vault APIs require separate per-launch tokens obtainable only from loopback; wake listening is gated and its queue is bounded. LAN mode still exposes other endpoints and is for trusted networks only."
         },
         {
           "kind": "fix",
-          "text": "The test runner propagates test failures, displays their diagnostics, and cleans up only the server it started. Regression tests cover host access and wake integration."
+          "text": "Integrated the leading branch while retaining prior work. Fixed task confirmation, health reporting, wake audio resampling and browser speech start; removed machine-specific launcher paths."
+        },
+        {
+          "kind": "fix",
+          "text": "SQLite history loads the latest messages; conversation edits, removal and pinning and preference/knowledge removal and clearing now synchronize to SQLite. Database calls refresh tokens after a server restart."
+        },
+        {
+          "kind": "fix",
+          "text": "Added isolated database, token and host/voice security regressions and retained router and character-wave checks; the test runner propagates failures."
         },
         {
           "kind": "note",
-          "text": "The candidate branch antigravityide436-collab-effective-eureka contains main and feature/device-aware-routing, plus SQLite and other work. Its safety review found unauthenticated LAN access to database and vault endpoints, wake injection, and a task-confirmation regression; it has not been merged or approved for release."
+          "text": "Windows, real browser, microphone and phone behavior remain unverified here. Non-Windows vault storage, and Windows if DPAPI fails, uses reversible XOR obfuscation rather than secure encryption; do not rely on it to protect credentials from local users."
         },
         {
           "kind": "note",
-          "text": "Database, router, wave and several other candidate-branch tests passed, but task-agent and screen-agent tests failed, the health endpoint errored, and Windows hardware and browser end-to-end checks remain unverified. A separate SQLite review found that history reads can return the oldest 160 messages instead of the newest, and some storage deletion paths are not wired through to SQLite."
+          "text": "Existing JavaScript type-check diagnostics remain; voice tabs may compete for wake events, and phone action acknowledgment does not necessarily prove execution."
         }
       ]
     },

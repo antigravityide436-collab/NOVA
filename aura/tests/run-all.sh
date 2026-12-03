@@ -31,7 +31,7 @@ run_summary() {
 echo "════ NODE (no browser needed) ════"
 for t in test-architecture test-core test-providers test-actions \
          test-live test-desktop test-router test-models test-voice-loop \
-         test-gesture-wave test-multi-wake test-local-wake test-local-actions-auth test-desktop-tools test-vision-embeddings test-screen-agent \
+         test-gesture-wave test-multi-wake test-local-wake test-local-actions-auth test-db-client-auth test-db-integration test-persistence test-master-matrix test-desktop-tools test-vision-embeddings test-screen-agent \
          test-gestures-cursor test-task-agent test-runtime test-privacy-guard test-dwell test-doc-agent test-sphere; do
   printf "  %-20s " "$t"
   run_summary node "tests/$t.mjs"
@@ -40,6 +40,8 @@ done
 echo ""
 echo "════ HOST / VOICE SECURITY ════"
 python3 tests/test-host-voice-security.py
+python3 tests/test-database.py
+python3 tests/test-history-order.py
 
 PORT=8000
 if ! curl -s -o /dev/null --max-time 2 "http://localhost:$PORT/"; then
