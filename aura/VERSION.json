@@ -5,6 +5,34 @@
   "assertions": 3500,
   "releases": [
     {
+      "version": "1.0.0-unreleased",
+      "codename": "Stabilization and branch safety review",
+      "date": "2026-11-24",
+      "headline": "Unreleased work on the current branch; no changes have been deployed to main",
+      "changes": [
+        {
+          "kind": "safety",
+          "text": "Host desktop-control tokens and actions are restricted to loopback clients; companion pairing continues to use device tokens. LAN mode still exposes other endpoints and must be used only on a trusted network."
+        },
+        {
+          "kind": "safety",
+          "text": "The Python wake service and browser listener use a separate local per-launch token. The browser ignores wake events when wake listening is disabled, and the server bounds the event queue."
+        },
+        {
+          "kind": "fix",
+          "text": "The test runner propagates test failures, displays their diagnostics, and cleans up only the server it started. Regression tests cover host access and wake integration."
+        },
+        {
+          "kind": "note",
+          "text": "The candidate branch antigravityide436-collab-effective-eureka contains main and feature/device-aware-routing, plus SQLite and other work. Its safety review found unauthenticated LAN access to database and vault endpoints, wake injection, and a task-confirmation regression; it has not been merged or approved for release."
+        },
+        {
+          "kind": "note",
+          "text": "Database, router, wave and several other candidate-branch tests passed, but task-agent and screen-agent tests failed, the health endpoint errored, and Windows hardware and browser end-to-end checks remain unverified. A separate SQLite review found that history reads can return the oldest 160 messages instead of the newest, and some storage deletion paths are not wired through to SQLite."
+        }
+      ]
+    },
+    {
       "version": "1.0.0",
       "codename": "NOVA Cognitive Assistant",
       "date": "2026-08-15",

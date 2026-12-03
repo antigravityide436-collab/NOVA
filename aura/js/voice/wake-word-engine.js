@@ -94,14 +94,29 @@ export class WakeWordEngine {
   startLocalServiceListener() {
     if (this._pollingLocal) return;
     this._pollingLocal = true;
+    this._localVoiceToken = null;
+    this._localPollAbort = new AbortController();
 
     const poll = async () => {
       if (!this._pollingLocal) return;
       try {
-        const resp = await fetch('/api/voice/events', { cache: 'no-store' });
+        if (!this._localVoiceToken) {
+          const tokenResponse = await fetch('/api/voice/token', {
+            cache: 'no-store', signal: this._localPollAbort.signal,
+          });
+          if (tokenResponse.ok) this._localVoiceToken = (await tokenResponse.json()).token;
+        }
+        if (!this._pollingLocal) return;
+        if (!this._localVoiceToken) throw new Error('Voice token unavailable');
+        const resp = await fetch('/api/voice/events', {
+          cache: 'no-store', headers: { 'X-AURA-Voice-Token': this._localVoiceToken },
+          signal: this._localPollAbort.signal,
+        });
+        if (resp.status === 401) this._localVoiceToken = null; // server restarted
         if (resp.ok) {
           const data = await resp.json();
-          if (data?.ok && data.event && data.event.type === 'wake_detected') {
+          if (this._pollingLocal && config.get('wakeWordEnabled') &&
+              data?.ok && data.event && data.event.type === 'wake_detected') {
             bus.emit(EV.WAKE_WORD, {
               text: data.event.phrase,
               command: data.event.transcript || data.event.command || '',
@@ -115,7 +130,7 @@ export class WakeWordEngine {
         // quiet retry on server restart
       }
       if (this._pollingLocal) {
-        setTimeout(poll, 600);
+        this._localPollTimer = setTimeout(poll, 600);
       }
     };
     poll();
@@ -193,6 +208,9 @@ export class WakeWordEngine {
 
   /** Full teardown — releases mic and WASM. */
   async destroy() {
+    this._pollingLocal = false;
+    clearTimeout(this._localPollTimer);
+    this._localPollAbort?.abort();
     this._setState(STATE.DESTROYED);
     await this._cleanup(true);
   }

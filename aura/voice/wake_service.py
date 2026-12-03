@@ -14,6 +14,7 @@ import os
 import sys
 import time
 import urllib.request
+from urllib.parse import urlsplit, urlunsplit
 from pathlib import Path
 
 import numpy as np
@@ -100,13 +101,20 @@ def send_wake_event(server_url, phrase, score, source="openwakeword", transcript
         "timestamp": time.time()
     }
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        server_url,
-        data=body,
-        headers={"Content-Type": "application/json", "User-Agent": "AURA-VoiceService/1.0"},
-        method="POST"
-    )
     try:
+        parts = urlsplit(server_url)
+        if parts.scheme != "http" or parts.hostname not in ("localhost", "127.0.0.1", "::1"):
+            raise ValueError("Wake service must connect to the local AURA server")
+        token_url = urlunsplit((parts.scheme, parts.netloc, "/api/voice/token", "", ""))
+        with urllib.request.urlopen(token_url, timeout=3.0) as resp:
+            token = json.load(resp)["token"]
+        req = urllib.request.Request(
+            server_url,
+            data=body,
+            headers={"Content-Type": "application/json", "User-Agent": "AURA-VoiceService/1.0",
+                     "X-AURA-Voice-Token": token},
+            method="POST"
+        )
         with urllib.request.urlopen(req, timeout=3.0) as resp:
             if resp.status == 200:
                 print(f"[voice_service] Sent wake event '{phrase}' to server successfully.")

@@ -2,7 +2,7 @@
 
 **Adaptive Unified Response Assistant** — a holographic AI operating system that runs entirely in your browser. Voice, webcam vision, hand-gesture control, desktop automation, and a full-body animated avatar.
 
-No build step. No backend. No `npm install` required to run.
+No build step or `npm install` required to run. The Python server serves the app and provides local proxy and optional desktop-action endpoints.
 
 ![Command Center](screenshots/08-command-center.png)
 
@@ -22,7 +22,7 @@ python serve.py --allow-actions
 
 Opens `http://localhost:8000` automatically. That's it — Ollama is detected on its own.
 
-> **Do not open `index.html` directly.** Browsers block camera, microphone, and ES modules on `file://`. The server exists purely to provide a secure context (`localhost`), which browsers trust.
+> **Do not open `index.html` directly.** Browsers block camera, microphone, and ES modules on `file://`. The server provides a trusted localhost context as well as the proxy and optional action endpoints.
 
 ### Server flags
 
@@ -30,9 +30,26 @@ Opens `http://localhost:8000` automatically. That's it — Ollama is detected on
 |---|---|
 | *(none)* | Chat, vision, voice, avatar |
 | `--allow-actions` | **+ desktop control** (open apps, media, volume, screenshots) |
-| `--allow-lan` | Also serve on your LAN, for phone testing |
+| `--allow-lan` | Also serve the companion page on your LAN, for phone testing |
 | `--ollama URL` | Non-default Ollama address |
 | `8080` | Any bare number sets the port |
+
+For desktop actions, open AURA on the host using `http://localhost:8000` (or
+`127.0.0.1` and the configured port). Host action and local voice tokens are
+only issued to loopback clients; a paired phone uses its own device token.
+LAN mode still exposes other server endpoints, including the Ollama proxy, and
+phone traffic uses plain HTTP. Use it only on a trusted network; it is not a
+secure remote-access service. Pairings on this branch are lost on server restart.
+
+The optional Python wake service and browser listener use a separate per-launch
+local voice token. Both must come from the same revision of AURA. The browser
+ignores local wake events while wake-word listening is disabled. The service
+requires its separately installed `numpy`, `pyaudiowpatch`, and `openwakeword`
+dependencies and a working mic. `voice/wake_service.py` reads
+`wake_phrases.json` from its working directory and requires a `model` for each
+active openWakeWord phrase; the checked-in Nova phrase entries have no models,
+so the service currently exits with a configuration message until compatible
+models are provided. Browser wake-word detection is separate.
 
 ### Requirements
 

@@ -16,12 +16,16 @@ export class LocalActions {
     this.available = false;      // bridge reachable AND actions enabled
     this.serverPresent = false;  // serve.py is running (even if actions off)
     this.token = null;
+    this.accessError = null;
     this.os = null;
     this.apps = [];
   }
 
   /** Probe the bridge. Safe to call anywhere — never throws. */
   async init() {
+    this.available = false;
+    this.token = null;
+    this.accessError = null;
     try {
       const res = await fetch('/api/status', { cache: 'no-store' });
       if (!res.ok) throw new Error('no bridge');
@@ -33,7 +37,13 @@ export class LocalActions {
         return false;
       }
       const t = await (await fetch('/api/token', { cache: 'no-store' })).json();
-      if (!t.ok) return false;
+      if (!t.ok) {
+        this.available = false;
+        this.accessError = t.message || 'Could not obtain the local action token.';
+        state.set({ actionsEnabled: false });
+        return false;
+      }
+      this.accessError = null;
       this.token = t.token;
       this.available = true;
       state.set({ actionsEnabled: true, actionsOs: s.os });
@@ -50,6 +60,7 @@ export class LocalActions {
 
   get disabledReason() {
     if (this.available) return null;
+    if (this.accessError) return `${this.accessError} Open AURA on the host at http://localhost:8000 (or its configured port).`;
     if (this.serverPresent) {
       return 'Desktop actions are disabled. Restart AURA with:\n\n```bash\npython3 serve.py --allow-actions\n```';
     }

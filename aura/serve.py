@@ -15,6 +15,7 @@ localhost, which browsers trust. Opening index.html via file:// will not work.
 It is OFF by default. See bridge.py for the full security model.
 """
 import http.server
+import ipaddress
 import socketserver
 import json
 import os
@@ -106,6 +107,8 @@ for a in args:
         PORT = int(a)
 
 TOKEN = secrets.token_urlsafe(24)
+# Voice traffic has its own per-launch token and works even with actions off.
+VOICE_TOKEN = secrets.token_urlsafe(24)
 
 OLLAMA_BASE = os.environ.get("AURA_OLLAMA", "http://localhost:11434")
 for i, a in enumerate(args):
@@ -141,7 +144,7 @@ except Exception:
 import time as _t_start
 import queue as _queue
 _START_TIME = _t_start.time()
-_VOICE_EVENT_QUEUE = _queue.Queue()
+_VOICE_EVENT_QUEUE = _queue.Queue(maxsize=64)
 
 bridge = None
 if ALLOW_ACTIONS:
@@ -185,8 +188,32 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
             self.close_connection = True
 
+    def _local_client(self):
+        # Use the actual socket peer, never forwarding headers supplied by a client.
+        try:
+            return ipaddress.ip_address(self.client_address[0]).is_loopback
+        except ValueError:
+            return False
+
+    def _local_host(self):
+        # Also reject DNS-rebinding hosts when handing a token to a browser.
+        try:
+            host = urlparse("//" + self.headers.get("Host", "")).hostname
+            if not host:
+                return False
+            if host.lower() == "localhost":
+                return True
+            return ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return False
+
     def _authed(self):
-        return self.headers.get("X-AURA-Token") == TOKEN
+        return (self._local_client() and
+                secrets.compare_digest(self.headers.get("X-AURA-Token", "").encode(), TOKEN.encode()))
+
+    def _voice_authed(self):
+        return (self._local_client() and
+                secrets.compare_digest(self.headers.get("X-AURA-Voice-Token", "").encode(), VOICE_TOKEN.encode()))
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
@@ -284,19 +311,28 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 "os": (bridge.SYSTEM if bridge else None),
             })
 
+        # Voice and host-control credentials are issued only on the host.
+        if path == "/api/voice/token":
+            if not self._local_client() or not self._local_host():
+                return self._json({"ok": False, "message": "Voice service is local only."}, 403)
+            return self._json({"ok": True, "token": VOICE_TOKEN})
+
         # ── /api/voice/events — Event stream polling for local Python voice service
         if path == "/api/voice/events":
+            if not self._voice_authed():
+                return self._json({"ok": False, "message": "Invalid voice token."}, 401)
             try:
                 ev = _VOICE_EVENT_QUEUE.get(timeout=10.0)
                 return self._json({"ok": True, "event": ev})
             except _queue.Empty:
                 return self._json({"ok": True, "event": None})
 
-        # Token handed to the page same-origin. A cross-origin site cannot read
-        # this response (no CORS headers), so it cannot steal the token.
+        # LAN companions must never receive the host's desktop-control token.
         if path == "/api/token":
             if not ALLOW_ACTIONS:
                 return self._json({"ok": False, "message": "Actions disabled. Restart with --allow-actions"}, 403)
+            if not self._local_client() or not self._local_host():
+                return self._json({"ok": False, "message": "Host actions require localhost."}, 403)
             return self._json({"ok": True, "token": TOKEN})
 
         # ── Real system metrics. Browsers cannot read CPU/RAM, so the UI
@@ -446,6 +482,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
         # ── /api/voice/wake — Endpoint for Python wake_service.py
         if path == "/api/voice/wake":
+            if not self._voice_authed():
+                return self._json({"ok": False, "message": "Invalid voice token."}, 401)
             body = self._read_body()
             if body is None:
                 return self._json({"ok": False, "message": "Payload too large"}, 413)
@@ -454,9 +492,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except Exception:
                 return self._json({"ok": False, "message": "Bad JSON"}, 400)
 
+            if not isinstance(payload, dict):
+                return self._json({"ok": False, "message": "Expected a JSON object."}, 400)
             p_type = payload.get("type", "wake_detected")
             phrase = payload.get("phrase", "Hey Nova")
-            score = float(payload.get("score", 1.0))
+            try:
+                score = float(payload.get("score", 1.0))
+            except (TypeError, ValueError):
+                return self._json({"ok": False, "message": "Invalid score."}, 400)
             source = payload.get("source", "openwakeword")
             ts = payload.get("timestamp", _t_start.time())
 
@@ -469,7 +512,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 "transcript": payload.get("transcript", ""),
                 "command": payload.get("command", "")
             }
-            _VOICE_EVENT_QUEUE.put(ev)
+            try:
+                _VOICE_EVENT_QUEUE.put_nowait(ev)
+            except _queue.Full:
+                return self._json({"ok": False, "message": "Voice event queue is full."}, 429)
             say(c(32, f"  🎙 WAKE EVENT RECEIVED: {phrase} (score: {score:.2f}, source: {source})"))
             return self._json({"ok": True, "message": "Wake event queued"})
 
