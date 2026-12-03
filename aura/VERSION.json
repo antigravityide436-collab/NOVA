@@ -5,6 +5,38 @@
   "assertions": 3500,
   "releases": [
     {
+      "version": "1.0.0-unreleased",
+      "codename": "Stabilization and branch safety review",
+      "date": "2026-11-24",
+      "headline": "Integration and stabilization of the leading branch",
+      "changes": [
+        {
+          "kind": "safety",
+          "text": "Host controls, wake events and database/vault APIs require separate per-launch tokens obtainable only from loopback; wake listening is gated and its queue is bounded. LAN mode still exposes other endpoints and is for trusted networks only."
+        },
+        {
+          "kind": "fix",
+          "text": "Integrated the leading branch while retaining prior work. Fixed task confirmation, health reporting, wake audio resampling and browser speech start; removed machine-specific launcher paths."
+        },
+        {
+          "kind": "fix",
+          "text": "SQLite history loads the latest messages; conversation edits, removal and pinning and preference/knowledge removal and clearing now synchronize to SQLite. Database calls refresh tokens after a server restart."
+        },
+        {
+          "kind": "fix",
+          "text": "Added isolated database, token and host/voice security regressions and retained router and character-wave checks; the test runner propagates failures."
+        },
+        {
+          "kind": "note",
+          "text": "Windows, real browser, microphone and phone behavior remain unverified here. Non-Windows vault storage, and Windows if DPAPI fails, uses reversible XOR obfuscation rather than secure encryption; do not rely on it to protect credentials from local users."
+        },
+        {
+          "kind": "note",
+          "text": "Existing JavaScript type-check diagnostics remain; voice tabs may compete for wake events, and phone action acknowledgment does not necessarily prove execution."
+        }
+      ]
+    },
+    {
       "version": "1.0.0",
       "codename": "NOVA Cognitive Assistant",
       "date": "2026-08-15",

@@ -15,6 +15,7 @@ localhost, which browsers trust. Opening index.html via file:// will not work.
 It is OFF by default. See bridge.py for the full security model.
 """
 import http.server
+import ipaddress
 import socketserver
 import json
 import os
@@ -106,6 +107,9 @@ for a in args:
         PORT = int(a)
 
 TOKEN = secrets.token_urlsafe(24)
+# Voice traffic has its own per-launch token and works even with actions off.
+VOICE_TOKEN = secrets.token_urlsafe(24)
+DATA_TOKEN = secrets.token_urlsafe(24)
 
 OLLAMA_BASE = os.environ.get("AURA_OLLAMA", "http://localhost:11434")
 for i, a in enumerate(args):
@@ -141,7 +145,7 @@ except Exception:
 import time as _t_start
 import queue as _queue
 _START_TIME = _t_start.time()
-_VOICE_EVENT_QUEUE = _queue.Queue()
+_VOICE_EVENT_QUEUE = _queue.Queue(maxsize=64)
 
 bridge = None
 if ALLOW_ACTIONS:
@@ -152,12 +156,24 @@ if ALLOW_ACTIONS:
         say(f"  !! bridge.py failed to import: {e}")
         ALLOW_ACTIONS = False
 
+# ── Persistence & Database Manager (SQLite + DPAPI Vault) ─────────────────
+try:
+    from persistence import db_manager, credential_vault
+    from persistence.importer import seed_wake_phrases_from_file
+    from persistence.api import PersistenceAPIHandler
+    _db_init_info = db_manager.initialize()
+    seed_wake_phrases_from_file()
+except Exception as e:
+    _db_init_info = {"ok": False, "error": str(e)}
+    say(c(31, f"  !! Persistence subsystem failed to initialize: {e}"))
+
 
 FAVICON_SVG = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
   <circle cx="50" cy="50" r="44" fill="#04121f" stroke="#22d3ee" stroke-width="4"/>
   <circle cx="50" cy="50" r="28" fill="none" stroke="#3b82f6" stroke-width="3" stroke-dasharray="14 8"/>
   <circle cx="50" cy="50" r="12" fill="#f59e0b"/>
 </svg>"""
+
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -185,8 +201,36 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
             self.close_connection = True
 
+    def _local_client(self):
+        # Use the actual socket peer, never forwarding headers supplied by a client.
+        try:
+            return ipaddress.ip_address(self.client_address[0]).is_loopback
+        except ValueError:
+            return False
+
+    def _local_host(self):
+        # Also reject DNS-rebinding hosts when handing a token to a browser.
+        try:
+            host = urlparse("//" + self.headers.get("Host", "")).hostname
+            if not host:
+                return False
+            if host.lower() == "localhost":
+                return True
+            return ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return False
+
     def _authed(self):
-        return self.headers.get("X-AURA-Token") == TOKEN
+        return (self._local_client() and
+                secrets.compare_digest(self.headers.get("X-AURA-Token", "").encode(), TOKEN.encode()))
+
+    def _voice_authed(self):
+        return (self._local_client() and
+                secrets.compare_digest(self.headers.get("X-AURA-Voice-Token", "").encode(), VOICE_TOKEN.encode()))
+
+    def _data_authed(self):
+        return (self._local_client() and
+                secrets.compare_digest(self.headers.get("X-AURA-Data-Token", "").encode(), DATA_TOKEN.encode()))
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
@@ -201,8 +245,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
 
+        # Database access works with desktop actions off, but is host-only.
+        if path == "/api/db/token":
+            if not self._local_client() or not self._local_host():
+                return self._json({"ok": False, "message": "Database is local only."}, 403)
+            return self._json({"ok": True, "token": DATA_TOKEN})
+
+        # ── Database & Persistence API
+        if path.startswith("/api/db/"):
+            if not self._data_authed():
+                return self._json({"ok": False, "message": "Invalid database token."}, 401)
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                data, code = PersistenceAPIHandler.handle_get(path, q)
+                return self._json(data, code)
+            except Exception as e:
+                return self._json({"ok": False, "message": f"Database error: {e}"}, 500)
+
         # ── favicon
         if path in ("/favicon.ico", "/favicon.svg", "/favicon.png", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+
             self.send_response(200)
             self.send_header("Content-Type", "image/svg+xml")
             self.send_header("Content-Length", str(len(FAVICON_SVG)))
@@ -284,19 +346,70 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 "os": (bridge.SYSTEM if bridge else None),
             })
 
+        # Voice and host-control credentials are issued only on the host.
+        if path == "/api/voice/token":
+            if not self._local_client() or not self._local_host():
+                return self._json({"ok": False, "message": "Voice service is local only."}, 403)
+            return self._json({"ok": True, "token": VOICE_TOKEN})
+        # ── /api/health — Consolidated Subsystem Health Check
+        if path == "/api/health":
+            ollama_st = {"running": False, "models": []}
+            if ollama_proxy:
+                st = ollama_proxy.status(OLLAMA_BASE, with_capabilities=False)
+                ollama_st = {"running": st.get("running", False), "models": st.get("names", [])}
+
+            wake_st = getattr(self.server, "_wake_status", {"status": "ONLINE", "engine": "openWakeWord / Whisper"})
+            paired_count = devices.status().get("count", 0) if devices else 0
+            doc_avail = bool(docbuilder)
+
+            return self._json({
+                "ok": True,
+                "timestamp": _t_start.time(),
+                "uptime": int(_t_start.time() - _START_TIME),
+                "services": {
+                    "core": {"status": "HEALTHY", "port": PORT, "lan": ALLOW_LAN},
+                    "ollama": {"status": "HEALTHY" if ollama_st["running"] else "OFFLINE", **ollama_st},
+                    "wake": {"status": wake_st.get("status", "HEALTHY"), **wake_st},
+                    "stt": {"status": "READY", "provider": "WebSpeech / Faster-Whisper"},
+                    "tts": {"status": "READY", "provider": "WebSpeech / Viseme-Audio"},
+                    "vision": {"status": "READY", "multimodal": True},
+                    "desktop": {"status": "READY" if ALLOW_ACTIONS else "DISABLED", "actions": ALLOW_ACTIONS, "os": (bridge.SYSTEM if bridge else None)},
+                    "search": {"status": "READY", "provider": "DuckDuckGo"},
+                    "devices": {"status": "READY", "pairedCount": paired_count},
+                    "documents": {"status": "READY" if doc_avail else "PARTIAL", "available": doc_avail}
+                }
+            })
+
+        # ── /api/voice/status — Voice service status
+        if path == "/api/voice/status":
+            st = getattr(self.server, "_wake_status", {"status": "READY", "engine": "openWakeWord", "device": "Default"})
+            return self._json({"ok": True, "voice": st})
+
+        # ── /api/voice/devices — Audio input devices
+        if path == "/api/voice/devices":
+            try:
+                from voice.wake_service import list_audio_devices
+                devs = list_audio_devices()
+                return self._json({"ok": True, "devices": devs})
+            except Exception as e:
+                return self._json({"ok": False, "devices": [], "message": str(e)})
+
         # ── /api/voice/events — Event stream polling for local Python voice service
         if path == "/api/voice/events":
+            if not self._voice_authed():
+                return self._json({"ok": False, "message": "Invalid voice token."}, 401)
             try:
                 ev = _VOICE_EVENT_QUEUE.get(timeout=10.0)
                 return self._json({"ok": True, "event": ev})
             except _queue.Empty:
                 return self._json({"ok": True, "event": None})
 
-        # Token handed to the page same-origin. A cross-origin site cannot read
-        # this response (no CORS headers), so it cannot steal the token.
+        # LAN companions must never receive the host's desktop-control token.
         if path == "/api/token":
             if not ALLOW_ACTIONS:
                 return self._json({"ok": False, "message": "Actions disabled. Restart with --allow-actions"}, 403)
+            if not self._local_client() or not self._local_host():
+                return self._json({"ok": False, "message": "Host actions require localhost."}, 403)
             return self._json({"ok": True, "token": TOKEN})
 
         # ── Real system metrics. Browsers cannot read CPU/RAM, so the UI
@@ -444,8 +557,39 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
 
+        # ── Database & Persistence API (POST)
+        if path.startswith("/api/db/"):
+            if not self._data_authed():
+                return self._json({"ok": False, "message": "Invalid database token."}, 401)
+            body = self._read_body(limit=5 << 20)
+            if body is None:
+                return self._json({"ok": False, "message": "Payload too large."}, 413)
+            try:
+                p = json.loads(body or b"{}")
+            except Exception:
+                p = {}
+            try:
+                data, code = PersistenceAPIHandler.handle_post(path, p)
+                return self._json(data, code)
+            except Exception as e:
+                return self._json({"ok": False, "message": f"Database error: {e}"}, 500)
+
+        # ── /api/voice/status (POST) — Telemetry from Python voice service
+        if path == "/api/voice/status":
+            if not self._voice_authed():
+                return self._json({"ok": False, "message": "Invalid voice token."}, 401)
+            body = self._read_body()
+            try:
+                p = json.loads(body or b"{}")
+                setattr(self.server, "_wake_status", p)
+                return self._json({"ok": True})
+            except Exception:
+                return self._json({"ok": False}, 400)
+
         # ── /api/voice/wake — Endpoint for Python wake_service.py
         if path == "/api/voice/wake":
+            if not self._voice_authed():
+                return self._json({"ok": False, "message": "Invalid voice token."}, 401)
             body = self._read_body()
             if body is None:
                 return self._json({"ok": False, "message": "Payload too large"}, 413)
@@ -454,11 +598,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except Exception:
                 return self._json({"ok": False, "message": "Bad JSON"}, 400)
 
+            if not isinstance(payload, dict):
+                return self._json({"ok": False, "message": "Expected a JSON object."}, 400)
             p_type = payload.get("type", "wake_detected")
             phrase = payload.get("phrase", "Hey Nova")
-            score = float(payload.get("score", 1.0))
+            try:
+                score = float(payload.get("score", 1.0))
+            except (TypeError, ValueError):
+                return self._json({"ok": False, "message": "Invalid score."}, 400)
             source = payload.get("source", "openwakeword")
-            ts = payload.get("timestamp", _t_start.time())
+            ts = float(payload.get("timestamp", _t_start.time()))
+
+            # Debounce protection (ignore duplicate wake events within 1.2s)
+            last_ts = getattr(self.server, "_last_wake_ts", 0.0)
+            if ts - last_ts < 1.2:
+                return self._json({"ok": True, "message": "Debounced"})
+            setattr(self.server, "_last_wake_ts", ts)
 
             ev = {
                 "type": p_type,
@@ -469,7 +624,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 "transcript": payload.get("transcript", ""),
                 "command": payload.get("command", "")
             }
-            _VOICE_EVENT_QUEUE.put(ev)
+            try:
+                _VOICE_EVENT_QUEUE.put_nowait(ev)
+            except _queue.Full:
+                return self._json({"ok": False, "message": "Voice event queue is full."}, 429)
             say(c(32, f"  🎙 WAKE EVENT RECEIVED: {phrase} (score: {score:.2f}, source: {source})"))
             return self._json({"ok": True, "message": "Wake event queued"})
 
@@ -608,7 +766,28 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         say(f"  {icon} ACTION {action} {detail} -> {result.get('message', '')}")
         return self._json(result)
 
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        if path.startswith("/api/db/"):
+            if not self._data_authed():
+                return self._json({"ok": False, "message": "Invalid database token."}, 401)
+            q = parse_qs(urlparse(self.path).query)
+            body = self._read_body()
+            if body is None:
+                return self._json({"ok": False, "message": "Payload too large."}, 413)
+            try:
+                p = json.loads(body or b"{}")
+            except Exception:
+                p = {}
+            try:
+                data, code = PersistenceAPIHandler.handle_delete(path, q, p)
+                return self._json(data, code)
+            except Exception as e:
+                return self._json({"ok": False, "message": f"Database error: {e}"}, 500)
+        return self._json({"ok": False, "message": "Not found"}, 404)
+
     def do_OPTIONS(self):
+
         # No CORS allow-origin on purpose → cross-site preflight fails.
         self.send_response(204)
         self.end_headers()

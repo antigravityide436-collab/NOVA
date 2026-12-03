@@ -56,7 +56,8 @@ if caps["available"]:
 else:
     ok("show() REFUSES with no display", not r["ok"], str(r.get("message"))[:70])
     ok("the refusal names the cause",
-       "display" in str(r.get("message", "")).lower(), str(r.get("message"))[:70])
+       any(cause in str(r.get("message", "")).lower() for cause in ("display", "tkinter")),
+       str(r.get("message"))[:70])
     ok("status reports not-visible", overlay.status()["visible"] is False)
     ok("hide() is safe when never shown", overlay.hide()["ok"])
 

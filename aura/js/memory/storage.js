@@ -117,26 +117,148 @@ export class LocalStorageProvider extends MemoryStorage {
 }
 
 /**
- * IndexedDB provider — the growth path for large stores (documents, embeddings)
- * that would blow localStorage's ~5 MB budget.
- *
- * TODO(local): implement using the `idb` pattern:
- *   openDB('aura', 1, { upgrade(db){ db.createObjectStore('memory'); } })
- * Falls back to localStorage until then, so nothing breaks today.
+/**
+ * Database Storage Provider — authoritative backend-backed storage using SQLite via /api/db/*.
+ * Automatically falls back to LocalStorageProvider and InMemoryStorage when backend is unreachable.
  */
-export class IndexedDBStorage extends MemoryStorage {
+export class DatabaseStorageProvider extends MemoryStorage {
   constructor(opts = {}) {
     super(opts);
-    this.kind = 'indexeddb(pending→localStorage)';
-    this.delegate = new LocalStorageProvider(opts);
+    this.kind = 'sqlite(api/db)';
+    this.fallback = new LocalStorageProvider(opts);
+    this._mem = new Map();
+    this._writes = Promise.resolve();
   }
-  static get available() { return typeof indexedDB !== 'undefined'; }
-  async get(k) { return this.delegate.get(k); }
-  async set(k, v) { return this.delegate.set(k, v); }
-  async remove(k) { return this.delegate.remove(k); }
-  async keys(p) { return this.delegate.keys(p); }
-  async clear() { return this.delegate.clear(); }
+
+  _enqueue(work) {
+    const next = this._writes.then(work);
+    this._writes = next.catch(() => {});
+    return next;
+  }
+
+  async _apiAvailable() {
+    try {
+      const { persistenceClient } = await import('../core/persistence-client.js');
+      return await persistenceClient.isAvailable();
+    } catch {
+      return false;
+    }
+  }
+
+  async get(key) {
+    await this._writes;
+    if (!await this._apiAvailable()) {
+      return this.fallback.get(key);
+    }
+    const { persistenceClient } = await import('../core/persistence-client.js');
+    if (this.namespace === 'aura.mem.conv' && key === 'messages') {
+      const msgs = await persistenceClient.getMessages();
+      return msgs !== null ? msgs : this.fallback.get(key);
+    }
+    if (this.namespace === 'aura.mem.pref' && key === 'prefs') {
+      const prefs = await persistenceClient.getPreferences();
+      return prefs !== null ? prefs : this.fallback.get(key);
+    }
+    if (this.namespace === 'aura.mem.know' && key === 'documents') {
+      const docs = await persistenceClient.getKnowledgeDocs();
+      return docs !== null ? docs : this.fallback.get(key);
+    }
+    return this.fallback.get(key);
+  }
+
+  set(key, value) {
+    // Save a snapshot: callers may modify the same objects before the queued write runs.
+    const snapshot = value == null ? value : JSON.parse(JSON.stringify(value));
+    return this._enqueue(() => this._set(key, snapshot));
+  }
+
+  async _set(key, value) {
+    // Keep local fallback in sync for safety
+    await this.fallback.set(key, value);
+    if (!await this._apiAvailable()) return true;
+
+    const { persistenceClient } = await import('../core/persistence-client.js');
+    if (this.namespace === 'aura.mem.conv' && key === 'messages') {
+      if (Array.isArray(value) && value.length > 0) {
+        const last = value[value.length - 1];
+        if (last) return !!await persistenceClient.addMessage(last);
+      }
+      return true;
+    }
+    if (this.namespace === 'aura.mem.pref' && key === 'prefs') {
+      if (value && typeof value === 'object') {
+        for (const [k, v] of Object.entries(value)) {
+          await persistenceClient.setPreference(k, v.value !== undefined ? v.value : v, {
+            source: v.source || 'user',
+            confidence: v.confidence || 1.0,
+          });
+        }
+      }
+      return true;
+    }
+    if (this.namespace === 'aura.mem.know' && key === 'documents') {
+      if (Array.isArray(value)) {
+        for (const d of value) {
+          if (d && d.id && d.text) await persistenceClient.addKnowledgeDoc(d);
+        }
+      }
+      return true;
+    }
+    return true;
+  }
+
+  remove(key) { return this._enqueue(() => this._remove(key)); }
+
+  async _remove(key) {
+    await this.fallback.remove(key);
+    if (!await this._apiAvailable()) return true;
+    const { persistenceClient } = await import('../core/persistence-client.js');
+    if (this.namespace === 'aura.mem.conv' && key === 'messages') return persistenceClient.clearConversation();
+    if (this.namespace === 'aura.mem.pref' && key === 'prefs') return persistenceClient.clearPreferences();
+    if (this.namespace === 'aura.mem.know' && key === 'documents') return persistenceClient.clearKnowledge();
+    return true;
+  }
+
+  deleteMessage(id) { return this._enqueue(async () => {
+    if (!await this._apiAvailable()) return true;
+    const { persistenceClient } = await import('../core/persistence-client.js');
+    return persistenceClient.deleteMessage(id);
+  }); }
+  editMessage(id, content) { return this._enqueue(async () => {
+    if (!await this._apiAvailable()) return true;
+    const { persistenceClient } = await import('../core/persistence-client.js');
+    return persistenceClient.editMessage(id, content);
+  }); }
+  pinMessage(id, pinned) { return this._enqueue(async () => {
+    if (!await this._apiAvailable()) return true;
+    const { persistenceClient } = await import('../core/persistence-client.js');
+    return persistenceClient.pinMessage(id, pinned);
+  }); }
+  deletePreference(key) { return this._enqueue(async () => {
+    if (!await this._apiAvailable()) return true;
+    const { persistenceClient } = await import('../core/persistence-client.js');
+    return persistenceClient.deletePreference(key);
+  }); }
+  deleteKnowledge(id) { return this._enqueue(async () => {
+    if (!await this._apiAvailable()) return true;
+    const { persistenceClient } = await import('../core/persistence-client.js');
+    return persistenceClient.deleteKnowledgeDoc(id);
+  }); }
+
+  async keys(prefix = '') {
+    return this.fallback.keys(prefix);
+  }
+
+  async clear() {
+    const key = this.namespace === 'aura.mem.conv' ? 'messages'
+      : this.namespace === 'aura.mem.pref' ? 'prefs'
+      : this.namespace === 'aura.mem.know' ? 'documents' : 'all';
+    const ok = await this.remove(key);
+    await this.fallback.clear();
+    return ok;
+  }
 }
+
 
 /**
  * Vector store interface for semantic recall.
@@ -319,8 +441,9 @@ export function tokenize(text) {
 
 /** Pick the best storage available in this environment. */
 export function createStorage(namespace = 'aura.mem') {
+  if (typeof fetch === 'function') return new DatabaseStorageProvider({ namespace });
   if (typeof localStorage !== 'undefined') return new LocalStorageProvider({ namespace });
   return new InMemoryStorage({ namespace });
 }
 
-export default { MemoryStorage, InMemoryStorage, LocalStorageProvider, IndexedDBStorage, VectorStore, createStorage, tokenize };
+export default { MemoryStorage, InMemoryStorage, LocalStorageProvider, DatabaseStorageProvider, VectorStore, createStorage, tokenize };

@@ -57,7 +57,8 @@ export class ConversationMemory {
 
   add(role, content) {
     if (content === undefined || content === null) return null;
-    const m = { role, content: String(content), t: Date.now() };
+    const m = { role, content: String(content), t: Date.now(),
+      id: globalThis.crypto?.randomUUID?.() || `msg_${Date.now()}_${Math.random().toString(36).slice(2)}` };
     this.messages.push(m);
     this._save();
     return m;
@@ -137,7 +138,10 @@ export class ConversationMemory {
   async remove(id) {
     const i = this.messages.findIndex(m => ConversationMemory.idOf(m) === id);
     if (i < 0) return false;
-    this.messages.splice(i, 1);
+    const [removed] = this.messages.splice(i, 1);
+    if (removed.id && typeof this.storage.deleteMessage === 'function') {
+      if (!await this.storage.deleteMessage(removed.id)) return false;
+    }
     await this._save();
     return true;
   }
@@ -148,6 +152,9 @@ export class ConversationMemory {
     if (!m) return false;
     m.content = String(content);
     m.edited = Date.now();
+    if (m.id && typeof this.storage.editMessage === 'function') {
+      if (!await this.storage.editMessage(m.id, m.content)) return false;
+    }
     await this._save();
     return true;
   }
@@ -160,6 +167,9 @@ export class ConversationMemory {
     const m = this.find(id);
     if (!m) return false;
     if (on) m.pinned = true; else delete m.pinned;
+    if (m.id && typeof this.storage.pinMessage === 'function') {
+      if (!await this.storage.pinMessage(m.id, on)) return false;
+    }
     await this._save();
     return true;
   }
@@ -215,7 +225,12 @@ export class PreferenceMemory {
 
   has(key) { return key in this.prefs; }
 
-  async remove(key) { delete this.prefs[key]; await this._save(); return true; }
+  async remove(key) {
+    delete this.prefs[key];
+    if (typeof this.storage.deletePreference === 'function' && !await this.storage.deletePreference(key)) return false;
+    await this._save();
+    return true;
+  }
 
   all() {
     return Object.entries(this.prefs).map(([key, v]) => ({ key, ...v }));
@@ -383,7 +398,12 @@ export class KnowledgeMemory {
     return out ? `Relevant stored knowledge:\n${out.trim()}` : '';
   }
 
-  async forget(id) { const r = await this.vectors.remove(id); await this._persist(); return r; }
+  async forget(id) {
+    const r = await this.vectors.remove(id);
+    if (r && typeof this.storage.deleteKnowledge === 'function' && !await this.storage.deleteKnowledge(id)) return false;
+    await this._persist();
+    return r;
+  }
   async all() { return this.vectors.all(); }
   async clear() { await this.vectors.clear(); await this.storage.remove('documents'); return true; }
   async stats() {
